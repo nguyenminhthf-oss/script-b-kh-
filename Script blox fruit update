@@ -1,0 +1,691 @@
+--[[
+	UTILITY MENU (LocalScript)
+	Vị trí đặt: StarterPlayer > StarterPlayerScripts
+	Chạy hoàn toàn ở client, không cần ServerScript / RemoteEvent / ModuleScript.
+]]
+
+------------------------------------------------------------
+-- CẤU HÌNH (chỉnh ở đây)
+------------------------------------------------------------
+local CONFIG = {
+	GUI_NAME = "UtilityMenuGui",
+	MENU_SIZE = Vector2.new(560, 330),
+	CIRCLE_SIZE = 56,
+
+	SPEED_MIN = 1,
+	SPEED_MAX = 300,
+	SPEED_DEFAULT = 32,
+	SPEED_RESTORE_FALLBACK = 16,
+
+	JUMP_MIN = 10,
+	JUMP_MAX = 100,
+	JUMP_DEFAULT = 50,
+
+	FLY_MIN = 1,
+	FLY_MAX = 500,
+	FLY_DEFAULT = 60,
+	FLY_SMOOTHING = 8, -- càng cao càng nhạy, càng thấp càng mượt
+	FLY_CORRECTION_DISTANCE = 25, -- khoảng cách (studs) bị coi là server kéo lại
+	FLY_NOTICE_COOLDOWN = 5,
+
+	-- Hiệu ứng khi bay (đặt false để tắt từng cái)
+	FLY_FIRE = false, -- lửa quanh người (tắt theo yêu cầu, bay kiểu bình thường)
+	FLY_AURA = false, -- viền sáng aura bao quanh nhân vật
+	FLY_WIND = false, -- gió / vệt khí khi bay
+	FLY_POSE = false, -- tư thế tay chân đặc biệt (tắt, giữ dáng đứng bình thường)
+	FLY_LEAN_ANGLE = 90, -- góc nằm ngang khi bay (90 = nằm ngang hoàn toàn)
+	FLY_WIND_RATE = 120, -- số hạt gió mỗi giây khi bay hết tốc độ
+	FLY_FIRE_COLOR = Color3.fromRGB(60, 255, 110), -- lửa + aura: xanh lá
+	FLY_FIRE_SECONDARY = Color3.fromRGB(0, 140, 60),
+	FLY_WIND_COLOR = Color3.fromRGB(255, 50, 50), -- vệt gió: đỏ
+	-- Góc xoay (độ) từng khớp quanh trục X của nhân vật R15.
+	-- Thân người nằm úp về phía trước: +Y (đầu) hướng ra trước, chân hướng ra sau.
+	FLY_POSE_ANGLES = {
+		RightUpperArm = 180, -- tay phải duỗi thẳng lên (về phía đầu)
+		LeftUpperArm = 5, -- tay trái đặt sát bên eo
+		LeftLowerArm = 40, -- khuỷu tay trái gập nhẹ
+		RightUpperLeg = 80, -- chân phải hướng xuống
+		RightLowerLeg = -10,
+		RightFoot = -55, -- mũi chân chúc xuống, hơi nhọn
+		LeftUpperLeg = -70, -- chân trái giơ thẳng lên
+		LeftLowerLeg = -15,
+	},
+
+	-- Nếu server ghi đè WalkSpeed quá số lần này trong khoảng thời gian (giây) thì tạm dừng và cảnh báo
+	OVERRIDE_LIMIT = 5,
+	OVERRIDE_WINDOW = 3,
+	OVERRIDE_PAUSE = 6,
+
+	LAG_FRAME_BUDGET = 0.003, -- giây xử lý tối đa mỗi khung hình khi fix lag (nhỏ hơn = mượt hơn nhưng lâu hơn)
+	LAG_QUALITY = Enum.QualityLevel.Level03, -- thấp hơn = đồ họa đơn giản hơn nhưng tầm nhìn xa có thể bị rút ngắn
+
+	-- Fix lag cũng làm sáng CẢ MAP và xóa sương mù (chỉnh Lighting nên sáng toàn bản đồ, không chỉ quanh người)
+	MAP_BRIGHTNESS = 3,
+	MAP_AMBIENT = Color3.fromRGB(190, 190, 190),
+	MAP_EXPOSURE = 0.3,
+	MAP_CLOCK_TIME = 14, -- 14 giờ chiều: bầu trời luôn sáng
+	MAP_FOG_END = 1000000000,
+	MAP_FOG_START = 100000000,
+	LIGHTING_ENFORCE_INTERVAL = 0.25, -- giây; giữ ánh sáng không bị game đổi lại
+
+	-- Shift lock
+	SHIFTLOCK_OFFSET = Vector3.new(1.75, 0, 0), -- camera lệch qua vai phải như shift lock mặc định
+	SHIFTLOCK_DOT_SIZE = 6,
+	SHIFTLOCK_DOT_COLOR = Color3.fromRGB(255, 255, 255),
+	SHIFTLOCK_RELEASE_KEY = Enum.KeyCode.LeftAlt, -- giữ phím này để dùng chuột (máy tính)
+
+	TOAST_SECONDS = 2.5,
+	TOGGLE_HIT_PADDING = 8, -- vùng bấm công tắc rộng thêm mỗi phía (px) cho dễ bấm
+	TAP_MOVE_LIMIT = 16, -- ngón tay trượt quá số px này thì tính là vuốt cuộn, không phải bấm
+	MAX_TOASTS = 4,
+}
+
+local THEME = {
+	bg = Color3.fromRGB(20, 22, 38),
+	bgDark = Color3.fromRGB(11, 13, 24),
+	header = Color3.fromRGB(28, 31, 54),
+	panel = Color3.fromRGB(30, 34, 58),
+	text = Color3.fromRGB(235, 238, 255),
+	muted = Color3.fromRGB(150, 158, 190),
+	off = Color3.fromRGB(62, 67, 98),
+	accentA = Color3.fromRGB(130, 95, 255),
+	accentB = Color3.fromRGB(0, 200, 255),
+	danger = Color3.fromRGB(255, 85, 105),
+	ok = Color3.fromRGB(60, 220, 150),
+	white = Color3.new(1, 1, 1),
+}
+
+------------------------------------------------------------
+-- DỊCH VỤ
+------------------------------------------------------------
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local Lighting = game:GetService("Lighting")
+local RunService = game:GetService("RunService")
+local VirtualUser = game:GetService("VirtualUser")
+local Workspace = game:GetService("Workspace")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- Chống tạo menu trùng: huỷ menu cũ (menu cũ tự dọn dẹp qua sự kiện Destroying)
+local previousGui = playerGui:FindFirstChild(CONFIG.GUI_NAME)
+if previousGui then
+	previousGui:Destroy()
+end
+
+------------------------------------------------------------
+-- QUẢN LÝ TRẠNG THÁI / KẾT NỐI
+------------------------------------------------------------
+local buckets = {
+	ui = {},
+	character = {},
+	speedWatch = {},
+	infiniteJump = {},
+	noclipLoop = {},
+	noclipWatch = {},
+	flyLoop = {},
+	antiAfk = {},
+	lagLighting = {},
+	lagWatch = {},
+	tasks = {},
+}
+
+local state = {
+	speedEnabled = false,
+	speedValue = CONFIG.SPEED_DEFAULT,
+	stabilize = false,
+	jumpEnabled = false,
+	jumpValue = CONFIG.JUMP_DEFAULT,
+	infiniteJumpEnabled = false,
+	noclipEnabled = false,
+	flyEnabled = false,
+	flySpeed = CONFIG.FLY_DEFAULT,
+	flySmooth = true,
+	antiAfkEnabled = false,
+	antiAfkCount = 0,
+	reverseEnabled = false,
+	shiftLockEnabled = false,
+	lagEnabled = false,
+}
+
+local cleanedUp = false
+
+local function track(bucket, connection)
+	table.insert(bucket, connection)
+	return connection
+end
+
+local function disconnectBucket(bucket)
+	for _, connection in ipairs(bucket) do
+		connection:Disconnect()
+	end
+	table.clear(bucket)
+end
+
+-- Dọn các luồng đã chạy xong để danh sách không phình to khi chơi nhiều giờ liền
+local function pruneTasks()
+	for index = #buckets.tasks, 1, -1 do
+		if coroutine.status(buckets.tasks[index]) == "dead" then
+			table.remove(buckets.tasks, index)
+		end
+	end
+end
+
+local function cancelTasks()
+	for _, thread in ipairs(buckets.tasks) do
+		if coroutine.status(thread) == "suspended" then
+			task.cancel(thread)
+		end
+	end
+	table.clear(buckets.tasks)
+end
+
+------------------------------------------------------------
+-- TIỆN ÍCH TẠO UI
+------------------------------------------------------------
+local function make(className, props, parent)
+	local instance = Instance.new(className)
+	for property, value in pairs(props) do
+		instance[property] = value
+	end
+	instance.Parent = parent
+	return instance
+end
+
+local function addCorner(parent, radius)
+	return make("UICorner", { CornerRadius = radius }, parent)
+end
+
+local function addStroke(parent, color, thickness, transparency)
+	return make("UIStroke", {
+		Color = color,
+		Thickness = thickness,
+		Transparency = transparency or 0,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	}, parent)
+end
+
+local function addGradient(parent, colorA, colorB, rotation)
+	return make("UIGradient", {
+		Color = ColorSequence.new(colorA, colorB),
+		Rotation = rotation or 0,
+	}, parent)
+end
+
+local function createLabel(parent, text, position, size, textSize, font, color)
+	return make("TextLabel", {
+		BackgroundTransparency = 1,
+		Text = text,
+		Position = position,
+		Size = size,
+		TextSize = textSize,
+		Font = font,
+		TextColor3 = color,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextWrapped = true,
+	}, parent)
+end
+
+local FULL_ROUND = UDim.new(1, 0)
+
+------------------------------------------------------------
+-- THÔNG BÁO NGẮN (TOAST)
+------------------------------------------------------------
+local toastHolder = nil
+local activeToasts = {}
+
+local function removeToast(toast)
+	local index = table.find(activeToasts, toast)
+	if index then
+		table.remove(activeToasts, index)
+	end
+	if toast.Parent then
+		toast:Destroy()
+	end
+end
+
+local function notify(message, kind)
+	if cleanedUp or not toastHolder then
+		return
+	end
+	while #activeToasts >= CONFIG.MAX_TOASTS do
+		removeToast(activeToasts[1])
+	end
+
+	local accent = (kind == "error") and THEME.danger or THEME.ok
+	local toast = make("Frame", {
+		Size = UDim2.fromOffset(300, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = THEME.panel,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+	}, toastHolder)
+	addCorner(toast, UDim.new(0, 10))
+	local stroke = addStroke(toast, accent, 1.5, 1)
+	make("UIPadding", {
+		PaddingTop = UDim.new(0, 9), PaddingBottom = UDim.new(0, 9),
+		PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12),
+	}, toast)
+	local text = make("TextLabel", {
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Text = message,
+		TextWrapped = true,
+		TextSize = 14,
+		Font = Enum.Font.GothamMedium,
+		TextColor3 = THEME.text,
+		TextTransparency = 1,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, toast)
+	table.insert(activeToasts, toast)
+
+	local fadeIn = TweenInfo.new(0.2)
+	TweenService:Create(toast, fadeIn, { BackgroundTransparency = 0.05 }):Play()
+	TweenService:Create(stroke, fadeIn, { Transparency = 0 }):Play()
+	TweenService:Create(text, fadeIn, { TextTransparency = 0 }):Play()
+
+	local thread = task.delay(CONFIG.TOAST_SECONDS, function()
+		if not toast.Parent then
+			return
+		end
+		local fadeOut = TweenInfo.new(0.3)
+		TweenService:Create(toast, fadeOut, { BackgroundTransparency = 1 }):Play()
+		TweenService:Create(stroke, fadeOut, { Transparency = 1 }):Play()
+		TweenService:Create(text, fadeOut, { TextTransparency = 1 }):Play()
+		task.wait(0.3)
+		removeToast(toast)
+	end)
+	pruneTasks()
+	table.insert(buckets.tasks, thread)
+end
+
+------------------------------------------------------------
+-- NHÂN VẬT
+------------------------------------------------------------
+local function getHumanoid()
+	local character = player.Character
+	return character and character:FindFirstChildOfClass("Humanoid")
+end
+
+------------------------------------------------------------
+-- TÍNH NĂNG 1: TỐC ĐỘ CHẠY
+------------------------------------------------------------
+local originalWalkSpeed = nil
+local overrideTimes = {}
+local overridePausedUntil = 0
+
+local function onWalkSpeedChanged(humanoid)
+	if not state.speedEnabled or humanoid.WalkSpeed == state.speedValue then
+		return
+	end
+	local now = os.clock()
+	if now < overridePausedUntil then
+		return
+	end
+	table.insert(overrideTimes, now)
+	while #overrideTimes > 0 and now - overrideTimes[1] > CONFIG.OVERRIDE_WINDOW do
+		table.remove(overrideTimes, 1)
+	end
+	if #overrideTimes > CONFIG.OVERRIDE_LIMIT then
+		table.clear(overrideTimes)
+		overridePausedUntil = now + CONFIG.OVERRIDE_PAUSE
+		notify("Server đang ghi đè tốc độ chạy của bạn", "error")
+		return
+	end
+	humanoid.WalkSpeed = state.speedValue
+end
+
+local function bindSpeedWatcher(humanoid)
+	disconnectBucket(buckets.speedWatch)
+	if not (state.speedEnabled and state.stabilize) then
+		return
+	end
+	track(buckets.speedWatch, humanoid:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
+		onWalkSpeedChanged(humanoid)
+	end))
+end
+
+local function applySpeed()
+	local humanoid = getHumanoid()
+	if not humanoid or not state.speedEnabled then
+		return
+	end
+	if originalWalkSpeed == nil then
+		originalWalkSpeed = humanoid.WalkSpeed
+	end
+	humanoid.WalkSpeed = state.speedValue
+end
+
+local function enableSpeed()
+	local humanoid = getHumanoid()
+	if not humanoid then
+		notify("Chưa có nhân vật để đổi tốc độ", "error")
+		return false
+	end
+	state.speedEnabled = true
+	originalWalkSpeed = humanoid.WalkSpeed
+	humanoid.WalkSpeed = state.speedValue
+	bindSpeedWatcher(humanoid)
+	notify("Đã bật tốc độ chạy: " .. state.speedValue)
+	return true
+end
+
+local function disableSpeed()
+	disconnectBucket(buckets.speedWatch)
+	if not state.speedEnabled then
+		return
+	end
+	state.speedEnabled = false
+	local humanoid = getHumanoid()
+	if humanoid then
+		humanoid.WalkSpeed = originalWalkSpeed or CONFIG.SPEED_RESTORE_FALLBACK
+	end
+	originalWalkSpeed = nil
+end
+
+------------------------------------------------------------
+-- TÍNH NĂNG 2: NHẢY CAO (tự nhận JumpPower / JumpHeight)
+------------------------------------------------------------
+local jumpOriginal = {}
+local jumpModeLabel = nil
+
+local function updateJumpModeLabel()
+	if not jumpModeLabel then
+		return
+	end
+	local humanoid = getHumanoid()
+	local mode = "chưa có nhân vật"
+	if humanoid then
+		mode = humanoid.UseJumpPower and "JumpPower" or "JumpHeight"
+	end
+	jumpModeLabel.Text = "Kiểu nhảy: " .. mode
+end
+
+local function applyJump()
+	local humanoid = getHumanoid()
+	if not humanoid or not state.jumpEnabled then
+		return
+	end
+	if jumpOriginal.humanoid ~= humanoid then
+		jumpOriginal = {
+			humanoid = humanoid,
+			jumpPower = humanoid.JumpPower,
+			jumpHeight = humanoid.JumpHeight,
+		}
+	end
+	if humanoid.UseJumpPower then
+		humanoid.JumpPower = state.jumpValue
+	else
+		humanoid.JumpHeight = state.jumpValue
+	end
+end
+
+local function enableJump()
+	if not getHumanoid() then
+		notify("Chưa có nhân vật để đổi lực nhảy", "error")
+		return false
+	end
+	state.jumpEnabled = true
+	applyJump()
+	updateJumpModeLabel()
+	notify("Đã bật nhảy cao: " .. state.jumpValue)
+	return true
+end
+
+local function disableJump()
+	if not state.jumpEnabled then
+		return
+	end
+	state.jumpEnabled = false
+	local humanoid = getHumanoid()
+	if humanoid and jumpOriginal.humanoid == humanoid then
+		humanoid.JumpPower = jumpOriginal.jumpPower
+		humanoid.JumpHeight = jumpOriginal.jumpHeight
+	end
+	jumpOriginal = {}
+end
+
+------------------------------------------------------------
+-- TÍNH NĂNG 3: NHẢY VÔ HẠN
+------------------------------------------------------------
+local function enableInfiniteJump()
+	state.infiniteJumpEnabled = true
+	track(buckets.infiniteJump, UserInputService.JumpRequest:Connect(function()
+		local humanoid = getHumanoid()
+		if humanoid and humanoid:GetState() ~= Enum.HumanoidStateType.Dead then
+			humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+		end
+	end))
+	notify("Đã bật nhảy vô hạn")
+	return true
+end
+
+local function disableInfiniteJump()
+	disconnectBucket(buckets.infiniteJump)
+	state.infiniteJumpEnabled = false
+end
+
+------------------------------------------------------------
+-- TÍNH NĂNG 6: BAY (FLY) + BAY MƯỢT
+------------------------------------------------------------
+local flyObjects = nil -- { attachment, linear, align }
+local flyHumanoidState = nil -- { humanoid, platformStand }
+local flyVelocity = Vector3.zero
+local lastFlyPosition = nil
+local lastCorrectionNotice = 0
+local flyUpHeld = false
+local flyDownHeld = false
+
+-- Hiệu ứng bay: lửa xanh, gió, tư thế giơ tay
+local flyVisuals = nil -- { instances, joints, animate, emitter, trail }
+local flyLean = 0
+local poseNoticeShown = false
+
+local function removeFlyVisuals()
+	if not flyVisuals then
+		return
+	end
+	for _, instance in ipairs(flyVisuals.instances) do
+		instance:Destroy()
+	end
+	for _, joint in ipairs(flyVisuals.joints) do
+		if joint.motor.Parent then
+			joint.motor.C0 = joint.c0
+		end
+	end
+	local animate = flyVisuals.animate
+	if animate and animate.script.Parent then
+		animate.script.Enabled = animate.enabled
+	end
+	flyVisuals = nil
+	flyLean = 0
+end
+
+local function addFireEffects(character, root, instances)
+	if not CONFIG.FLY_FIRE then
+		return
+	end
+	local function addFire(parent, size)
+		table.insert(instances, make("Fire", {
+			Color = CONFIG.FLY_FIRE_COLOR,
+			SecondaryColor = CONFIG.FLY_FIRE_SECONDARY,
+			Size = size,
+			Heat = 10,
+			Enabled = true,
+		}, parent))
+	end
+	addFire(root, 10)
+	for _, handName in ipairs({ "RightHand", "LeftHand" }) do
+		local hand = character:FindFirstChild(handName)
+		if hand then
+			addFire(hand, 4)
+		end
+	end
+	table.insert(instances, make("PointLight", {
+		Color = CONFIG.FLY_FIRE_COLOR,
+		Brightness = 3,
+		Range = 14,
+	}, root))
+end
+
+local function addWindEffects(root, instances)
+	if not CONFIG.FLY_WIND then
+		return nil, nil
+	end
+	local emitter = make("ParticleEmitter", {
+		Texture = "rbxasset://textures/particles/smoke_main.dds",
+		Color = ColorSequence.new(CONFIG.FLY_WIND_COLOR),
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.5),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		Size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.8),
+			NumberSequenceKeypoint.new(1, 3),
+		}),
+		Lifetime = NumberRange.new(0.3, 0.6),
+		Speed = NumberRange.new(15, 30),
+		SpreadAngle = Vector2.new(25, 25),
+		EmissionDirection = Enum.NormalId.Back,
+		Rotation = NumberRange.new(0, 360),
+		LightEmission = 0.5,
+		Rate = 0,
+	}, root)
+	local top = make("Attachment", { Position = Vector3.new(0, 1.4, 0) }, root)
+	local bottom = make("Attachment", { Position = Vector3.new(0, -1.4, 0) }, root)
+	local trail = make("Trail", {
+		Attachment0 = top,
+		Attachment1 = bottom,
+		Lifetime = 0.45,
+		LightEmission = 0.6,
+		FaceCamera = true,
+		Enabled = false,
+		Color = ColorSequence.new(CONFIG.FLY_WIND_COLOR),
+		Transparency = NumberSequence.new(0.3, 1),
+	}, root)
+	table.insert(instances, emitter)
+	table.insert(instances, top)
+	table.insert(instances, bottom)
+	table.insert(instances, trail)
+	return emitter, trail
+end
+
+-- Tắt Animate và xoay các khớp (R15) để tạo tư thế bay; mọi thứ được khôi phục khi tắt bay
+local function addArmPose(character, humanoid)
+	local joints = {}
+	if not CONFIG.FLY_POSE then
+		return joints, nil
+	end
+	if humanoid.RigType ~= Enum.HumanoidRigType.R15 then
+		if not poseNoticeShown then
+			poseNoticeShown = true
+			notify("Tư thế bay chỉ hỗ trợ nhân vật R15", "error")
+		end
+		return joints, nil
+	end
+	local animateState = nil
+	local animate = character:FindFirstChild("Animate")
+	if animate and (animate:IsA("LocalScript") or animate:IsA("Script")) then
+		animateState = { script = animate, enabled = animate.Enabled }
+		animate.Enabled = false
+	end
+	local animator = humanoid:FindFirstChildOfClass("Animator")
+	if animator then
+		for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+			track:Stop(0.1)
+		end
+	end
+	for limbName, degrees in pairs(CONFIG.FLY_POSE_ANGLES) do
+		local limb = character:FindFirstChild(limbName)
+		local motor = limb and limb:FindFirstChildWhichIsA("Motor6D")
+		if motor then
+			table.insert(joints, { motor = motor, c0 = motor.C0 })
+			motor.C0 = motor.C0 * CFrame.Angles(math.rad(degrees), 0, 0)
+		end
+	end
+	return joints, animateState
+end
+
+local function addAura(character, instances)
+	if not CONFIG.FLY_AURA then
+		return
+	end
+	table.insert(instances, make("Highlight", {
+		Adornee = character,
+		FillColor = CONFIG.FLY_FIRE_COLOR,
+		FillTransparency = 0.8,
+		OutlineColor = CONFIG.FLY_FIRE_COLOR,
+		OutlineTransparency = 0,
+		DepthMode = Enum.HighlightDepthMode.Occluded,
+	}, character))
+end
+
+local function createFlyVisuals(character, humanoid, root)
+	local instances = {}
+	addAura(character, instances)
+	addFireEffects(character, root, instances)
+	local emitter, trail = addWindEffects(root, instances)
+	local joints, animateState = addArmPose(character, humanoid)
+	flyVisuals = {
+		instances = instances,
+		joints = joints,
+		animate = animateState,
+		emitter = emitter,
+		trail = trail,
+	}
+end
+
+-- ratio: 0 (đứng yên) -> 1 (bay hết tốc độ)
+local function updateFlyVisuals(ratio, dt)
+	local targetLean = CONFIG.FLY_LEAN_ANGLE
+	flyLean = flyLean + (targetLean - flyLean) * (1 - math.exp(-6 * dt))
+	if flyVisuals then
+		if flyVisuals.emitter then
+			flyVisuals.emitter.Rate = ratio * CONFIG.FLY_WIND_RATE
+		end
+		if flyVisuals.trail then
+			flyVisuals.trail.Enabled = ratio > 0.1
+		end
+	end
+end
+
+local function destroyFlyObjects()
+	removeFlyVisuals()
+	if flyObjects then
+		for _, instance in pairs(flyObjects) do
+			instance:Destroy()
+		end
+		flyObjects = nil
+	end
+	flyVelocity = Vector3.zero
+	lastFlyPosition = nil
+end
+
+local function releaseFlyHumanoid()
+	if not flyHumanoidState then
+		return
+	end
+	local humanoid = flyHumanoidState.humanoid
+	if humanoid.Parent then
+		humanoid.PlatformStand = flyHumanoidState.platformStand
+		humanoid:ChangeState(Enum.HumanoidStateType.Freefall)
+	end
+	flyHumanoidState = nil
+end
+
+-- Tạo lại các đối tượng bay cho nhân vật hiện tại (dùng khi bật và khi hồi sinh)
+local function bindFlyCharacter()
+	destroyFlyObjects()
+	flyHumanoidState = nil
+	if not state.flyEnabled then
+		return true
+	end
+	local humanoid = getHumanoid()
+	local character = player.Character
+	local root = character and character:WaitForChild("HumanoidRootPart", 10)
+	if not (humanoid and root and state.flyEnabled) then
+		warn("[UtilityMenu] Không tìm thấy HumanoidRootPart để bay")
+		
